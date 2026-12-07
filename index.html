@@ -1095,7 +1095,8 @@ let PAGE = 0;
 let COLORS = {};
 
 /* ===================== المرحلة الأولى: الاستخراج والتنظيف ===================== */
-/* تُقرأ الصفوف نصيًّا لا عبر محلّل DOM؛ إذ إن المتصفح يُسقط وسوم <tr> و<td>
+/* تُحوّل بطاقات البوابة الجديدة إلى صفوف موحدة عبر DOMParser.
+   وتُقرأ صفوف التنسيق القديم نصيًّا؛ إذ إن المتصفح يُسقط وسوم <tr> و<td>
    إذا لُصقت خارج جدول، فتضيع البيانات. والقراءة النصية تقبل الصفحة كاملة،
    أو صفوفًا مقتطعة، أو حتى صفًّا واحدًا ناقص الإغلاق. */
 
@@ -1158,9 +1159,45 @@ function readColumns(cells){
   };
 }
 
+// البوابة الجديدة تعرض الشعب كبطاقات، وقد تكون حقول التفاصيل المخفية فارغة.
+function readCourseCards(raw){
+  const doc = new DOMParser().parseFromString(raw, "text/html");
+  const rows = [...doc.querySelectorAll(".ocSRow")];
+  if(!rows.length) return null;
+  const esc = value => String(value).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+  const digits = value => String(value).replace(/[٠-٩]/g, c => String("٠١٢٣٤٥٦٧٨٩".indexOf(c))).replace(/[۰-۹]/g, c => String("۰۱۲۳۴۵۶۷۸۹".indexOf(c)));
+  const converted = [];
+  const used = new Set();
+  for(const row of rows){
+    const text = selector => (row.querySelector(selector)?.textContent || "").trim();
+    const code = row.dataset.code || text(".ocCode");
+    const name = row.dataset.name || text(".ocName");
+    const section = digits(row.dataset.sec || text(".ocSec"));
+    const activity = row.dataset.act || text(".ocAct");
+    if(!section || !name || !ACTIVITY.test(normActivity(activity))) continue;
+    const key = [code, name, section, normActivity(activity)].join("|");
+    if(used.has(key)) continue;
+    used.add(key);
+    const fields = readFields(row.outerHTML);
+    const slots = [...row.querySelectorAll(".ocSlot")].map(slot => {
+      const day = digits(slot.querySelector("b")?.textContent || "").trim();
+      const time = [...slot.children].find(el => el.tagName === "SPAN" && !el.classList.contains("rm"))?.textContent || "";
+      const room = slot.querySelector(".rm bdi")?.textContent || slot.querySelector(".rm")?.textContent.replace(/^\s*·\s*/, "") || "";
+      return `${day}@t${digits(time).replace(/[\u200e\u200f\u061c]/g, "")}@r${room.trim()}`;
+    });
+    const schedule = slots.length ? slots.join("@n") : fields.section;
+    const cells = [code, name, section, activity, digits(row.dataset.hrs || text(".ocHrs")), text(".c-st")];
+    converted.push(`<tr>${cells.map(v => `<td>${esc(v)}</td>`).join("")}<td><input name="section" value="${esc(schedule)}"><input name="instructor" value="${esc(fields.instructor)}"><input name="examPeriod" value="${esc(fields.exam)}"></td></tr>`);
+  }
+  if(!converted.length) throw new Error("تم العثور على بطاقات مقررات، لكن تعذّرت قراءة بيانات الشعب.");
+  return converted.join("");
+}
+
 function parseHTML(raw){
   raw = String(raw || "").trim();
   if(!raw) throw new Error("المربع فارغ. ألصق كود تفاصيل مقرراتك المطروحة أولًا.");
+  const cards = readCourseCards(raw);
+  if(cards !== null) raw = cards;
   if(!/<\s*t[rd]\b/i.test(raw))
     throw new Error("لم يتم اكتشاف كود HTML.");
 
